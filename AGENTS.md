@@ -21,7 +21,7 @@ Current behavior:
 ## Development notes
 
 - Primary source code lives in `src/PowerPlanPilot/`.
-- This is a Windows-only app targeting `net9.0-windows` with Windows Forms.
+- This is a Windows-only app targeting `net10.0-windows` with Windows Forms.
 - Keep tray UI labels short because `NotifyIcon.Text` has a 63-character limit.
 - Do not wrap imports/usings in try/catch blocks.
 - Prefer small, direct changes and keep the app dependency-light.
@@ -32,6 +32,7 @@ When a .NET SDK is available, run:
 
 ```powershell
 dotnet build
+dotnet test
 ```
 
 Manual Windows validation should include:

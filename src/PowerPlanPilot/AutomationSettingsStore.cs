@@ -11,10 +11,10 @@ internal sealed class AutomationSettingsStore
 
     private readonly string _settingsPath;
 
-    public AutomationSettingsStore()
+    public AutomationSettingsStore(string? settingsPath = null)
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        _settingsPath = Path.Combine(appData, "PowerPlanPilot", "automation.json");
+        _settingsPath = settingsPath ?? Path.Combine(appData, "PowerPlanPilot", "automation.json");
     }
 
     public AutomationSettingsLoadResult Load()

@@ -6,6 +6,7 @@ internal static class Program
     private static void Main()
     {
         ApplicationConfiguration.Initialize();
-        Application.Run(new TrayApplicationContext(new PowerPlanService()));
+        using var tray = new TrayApplicationContext(new PowerPlanService());
+        Application.Run(tray);
     }
 }

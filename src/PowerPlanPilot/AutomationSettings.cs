@@ -46,6 +46,15 @@ internal sealed class AutomationSettings
 
     public Guid? BatteryPowerPlanId { get; set; }
 
+    public AutomationSettings WithUpdate(Action<AutomationSettings> update)
+    {
+        var candidate = (AutomationSettings)MemberwiseClone();
+        candidate.ProcessNames = [.. ProcessNames];
+        update(candidate);
+        candidate.Normalize();
+        return candidate;
+    }
+
     public void Normalize()
     {
         IdleMinutes = Math.Clamp(IdleMinutes, 1, 1440);

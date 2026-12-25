@@ -19,6 +19,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly Icon _trayIcon;
     private readonly Font _headerFont;
     private readonly string? _settingsWarning;
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _refresh;
     private StatusToastForm? _statusToast;
 
     public TrayApplicationContext(PowerPlanService powerPlanService)
@@ -43,7 +45,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _automationMenuBuilder = new AutomationMenuBuilder(
             _menu,
             _automationController,
-            _processNameProvider,
             AddHeaderItem,
             AddDisabledItem,
             CreateMenuItem,
@@ -61,7 +62,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
 
         _notifyIcon.MouseUp += OnTrayMouseUp;
-        RebuildMenu();
         _automationController.Start();
 
         if (!string.IsNullOrWhiteSpace(_settingsWarning))
@@ -72,8 +72,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !_lifetime.IsCancellationRequested)
         {
+            _lifetime.Cancel();
+            _lifetime.Dispose();
             _notifyIcon.MouseUp -= OnTrayMouseUp;
             _automationController.StatusChanged -= OnAutomationStatusChanged;
             CloseStatusToast();
@@ -101,34 +103,52 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void ShowTrayMenu()
     {
-        RebuildMenu();
+        _ = RefreshMenuAsync();
         NativeMethods.SetForegroundWindow(_menuOwnerWindow.Handle);
         _menu.Show(Cursor.Position);
         NativeMethods.PostMessage(_menuOwnerWindow.Handle, NativeMethods.WmNull, IntPtr.Zero, IntPtr.Zero);
     }
 
-    private void RebuildMenu()
+    private async Task RefreshMenuAsync()
     {
+        _refresh?.Cancel();
+        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _refresh = refresh;
+        var token = refresh.Token;
         ClearMenuItems();
-
-        AddHeaderItem("Power plans");
+        AddDisabledItem("Loading power plans…");
+        AddUtilityItems();
 
         IReadOnlyList<PowerPlan> plans;
+        IReadOnlyList<string> openProcesses;
         try
         {
-            plans = _powerPlanService.GetPowerPlans();
+            plans = await _powerPlanService.GetPowerPlansAsync(token);
+            openProcesses = await Task.Run(_processNameProvider.GetOpenProcessNames, token);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex)
         {
-            AddDisabledItem("Could not load Windows power plans");
+            ClearMenuItems();
+            AddDisabledItem("Could not load tray menu");
             AddDisabledItem(ex.Message);
             AddSeparator();
-            _automationMenuBuilder.AddAutomationItems([]);
-            AddSeparator();
+            _automationMenuBuilder.AddAutomationItems([], []);
             AddUtilityItems();
             return;
         }
+        finally
+        {
+            if (_refresh == refresh)
+                _refresh = null;
+        }
 
+        ClearMenuItems();
+        AddHeaderItem("Power plans");
         if (plans.Count == 0)
         {
             AddDisabledItem("No Windows power plans found");
@@ -142,12 +162,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         AddSeparator();
-        _automationMenuBuilder.AddAutomationItems(plans);
+        _automationMenuBuilder.AddAutomationItems(plans, openProcesses);
         AddSeparator();
         AddUtilityItems();
     }
 
-    private void OnPowerPlanClick(object? sender, EventArgs e)
+    private async void OnPowerPlanClick(object? sender, EventArgs e)
     {
         if (sender is not ToolStripMenuItem { Tag: PowerPlan plan })
         {
@@ -156,8 +176,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         try
         {
-            _powerPlanService.ActivatePowerPlan(plan.Id);
+            await _powerPlanService.ActivateIfNeededAsync(plan.Id, _lifetime.Token);
+            if (_lifetime.IsCancellationRequested)
+                return;
             ShowStatus($"Switched to {plan.Name}");
+        }
+        catch (Exception) when (_lifetime.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex)
         {
@@ -167,16 +193,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
-        finally
-        {
-            RebuildMenu();
-        }
+        if (_menu.Visible && !_lifetime.IsCancellationRequested)
+            await RefreshMenuAsync();
     }
 
     private void AddUtilityItems()
     {
         AddHeaderItem("Tools");
-        AddPaddedItem(_menu.Items, CreateMenuItem("Refresh", (_, _) => RebuildMenu()));
+        AddPaddedItem(_menu.Items, CreateMenuItem("Refresh", async (_, _) => await RefreshMenuAsync()));
         AddPaddedItem(_menu.Items, CreateMenuItem("Windows power options", (_, _) => OpenWindowsPowerOptions()));
         AddPaddedItem(_menu.Items, CreateCheckedMenuItem("Start with Windows", AutostartManager.IsEnabled(), (_, _) => ToggleAutostart()));
         AddPaddedItem(_menu.Items, CreateMenuItem("Info", (_, _) => ShowInfo()));
@@ -199,7 +223,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void ToggleAutostart()
+    private async void ToggleAutostart()
     {
         try
         {
@@ -214,10 +238,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
-        finally
-        {
-            RebuildMenu();
-        }
+        if (_menu.Visible && !_lifetime.IsCancellationRequested)
+            await RefreshMenuAsync();
     }
 
     private void ShowInfo()
@@ -313,25 +335,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void UpdateAutomationSetting(Action<AutomationSettings> update)
     {
-        update(_automationController.Settings);
-        _settingsStore.Save(_automationController.Settings);
-        _automationController.ApplySettings();
-        RebuildMenu();
-    }
-
-    private void PromptForInteger(string title, string prompt, int currentValue, int minimum, int maximum, Action<int> apply)
-    {
-        if (NumberInputDialog.TryGetInteger(title, prompt, currentValue, minimum, maximum, out var value))
+        try
         {
-            UpdateAutomationSetting(_ => apply(value));
+            _automationController.UpdateSettings(update, _settingsStore.Save);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not save automation settings.\n{ex.Message}",
+                "PowerPlanPilot", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
-    private void PromptForDouble(string title, string prompt, double currentValue, double minimum, double maximum, Action<double> apply)
+    private void PromptForInteger(string title, string prompt, int currentValue, int minimum, int maximum, Action<AutomationSettings, int> apply)
+    {
+        if (NumberInputDialog.TryGetInteger(title, prompt, currentValue, minimum, maximum, out var value))
+        {
+            UpdateAutomationSetting(candidate => apply(candidate, value));
+        }
+    }
+
+    private void PromptForDouble(string title, string prompt, double currentValue, double minimum, double maximum, Action<AutomationSettings, double> apply)
     {
         if (NumberInputDialog.TryGetDouble(title, prompt, currentValue, minimum, maximum, out var value))
         {
-            UpdateAutomationSetting(_ => apply(value));
+            UpdateAutomationSetting(candidate => apply(candidate, value));
         }
     }
 
@@ -342,7 +369,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (status.StartsWith("Switched to ", StringComparison.Ordinal))
         {
             ShowStatus(status);
-            RebuildMenu();
+            if (_menu.Visible)
+                _ = RefreshMenuAsync();
         }
     }
 

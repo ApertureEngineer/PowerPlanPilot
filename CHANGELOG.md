@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Target .NET 10 LTS. Load plans and processes in the background and serialize plan switches.
+- Apply automation edits only after the settings file saves successfully.
+- Add regression tests for switching rules, concurrent switches, and settings persistence.
+
 - Add system-wide CPU automation with separate scale-up and scale-down
   thresholds, and optional idle scale-down guarded by low CPU usage.
 - Watch multiple selected process names using their combined CPU usage for

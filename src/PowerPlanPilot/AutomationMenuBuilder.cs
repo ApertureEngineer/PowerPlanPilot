@@ -4,7 +4,6 @@ internal sealed class AutomationMenuBuilder
 {
     private readonly ContextMenuStrip _menu;
     private readonly AutomationController _automationController;
-    private readonly IProcessNameProvider _processNameProvider;
     private readonly Action<string> _addHeaderItem;
     private readonly Action<string> _addDisabledItem;
     private readonly CreateMenuItemDelegate _createMenuItem;
@@ -17,7 +16,6 @@ internal sealed class AutomationMenuBuilder
     public AutomationMenuBuilder(
         ContextMenuStrip menu,
         AutomationController automationController,
-        IProcessNameProvider processNameProvider,
         Action<string> addHeaderItem,
         Action<string> addDisabledItem,
         CreateMenuItemDelegate createMenuItem,
@@ -29,7 +27,6 @@ internal sealed class AutomationMenuBuilder
     {
         _menu = menu;
         _automationController = automationController;
-        _processNameProvider = processNameProvider;
         _addHeaderItem = addHeaderItem;
         _addDisabledItem = addDisabledItem;
         _createMenuItem = createMenuItem;
@@ -58,7 +55,7 @@ internal sealed class AutomationMenuBuilder
         int currentValue,
         int minimum,
         int maximum,
-        Action<int> apply);
+        Action<AutomationSettings, int> apply);
 
     public delegate void PromptForDoubleDelegate(
         string title,
@@ -66,9 +63,9 @@ internal sealed class AutomationMenuBuilder
         double currentValue,
         double minimum,
         double maximum,
-        Action<double> apply);
+        Action<AutomationSettings, double> apply);
 
-    public void AddAutomationItems(IReadOnlyList<PowerPlan> plans)
+    public void AddAutomationItems(IReadOnlyList<PowerPlan> plans, IReadOnlyList<string> openProcesses)
     {
         _addHeaderItem("Automation");
 
@@ -85,7 +82,7 @@ internal sealed class AutomationMenuBuilder
         }
 
         AddIdleItems(plans, settings);
-        AddProcessItems(plans, settings);
+        AddProcessItems(plans, settings, openProcesses);
         AddSystemCpuItems(plans, settings);
         AddPowerSourceMenus(plans, settings);
     }
@@ -105,11 +102,11 @@ internal sealed class AutomationMenuBuilder
             $"High CPU threshold: {settings.SystemHighCpuThresholdPercent:F1}%",
             (_, _) => _promptForDouble("High CPU threshold", "Scale up when system CPU stays above this percentage:",
                 settings.SystemHighCpuThresholdPercent, settings.SystemLowCpuThresholdPercent + 1, 100,
-                value => settings.SystemHighCpuThresholdPercent = value)));
+                (candidate, value) => candidate.SystemHighCpuThresholdPercent = value)));
         menu.DropDownItems.Add(_createMenuItem(
             $"High-usage duration: {settings.SystemHighUsageMinutes} minutes",
             (_, _) => _promptForInteger("High-usage duration", "Scale up after this many high-usage minutes:",
-                settings.SystemHighUsageMinutes, 1, 1440, value => settings.SystemHighUsageMinutes = value)));
+                settings.SystemHighUsageMinutes, 1, 1440, (candidate, value) => candidate.SystemHighUsageMinutes = value)));
         menu.DropDownItems.Add(new ToolStripSeparator());
         menu.DropDownItems.Add(CreatePlanMenu(
             $"Scale-down plan: {GetPlanName(plans, settings.TargetPowerPlanId)}",
@@ -118,11 +115,11 @@ internal sealed class AutomationMenuBuilder
             $"Low CPU threshold: {settings.SystemLowCpuThresholdPercent:F1}%",
             (_, _) => _promptForDouble("Low CPU threshold", "Scale down when system CPU stays below this percentage:",
                 settings.SystemLowCpuThresholdPercent, 0, settings.SystemHighCpuThresholdPercent - 1,
-                value => settings.SystemLowCpuThresholdPercent = value)));
+                (candidate, value) => candidate.SystemLowCpuThresholdPercent = value)));
         menu.DropDownItems.Add(_createMenuItem(
             $"Low-usage duration: {settings.SystemLowUsageMinutes} minutes",
             (_, _) => _promptForInteger("Low-usage duration", "Scale down after this many low-usage minutes:",
-                settings.SystemLowUsageMinutes, 1, 1440, value => settings.SystemLowUsageMinutes = value)));
+                settings.SystemLowUsageMinutes, 1, 1440, (candidate, value) => candidate.SystemLowUsageMinutes = value)));
         menu.DropDownItems.Add(new ToolStripSeparator());
         menu.DropDownItems.Add(_createCheckedMenuItem(
             "Scale down sooner when idle",
@@ -131,7 +128,7 @@ internal sealed class AutomationMenuBuilder
         menu.DropDownItems.Add(_createMenuItem(
             $"Idle threshold: {settings.IdleMinutes} minutes",
             (_, _) => _promptForInteger("Idle threshold", "Consider the PC idle after this many minutes:",
-                settings.IdleMinutes, 1, 1440, value => settings.IdleMinutes = value)));
+                settings.IdleMinutes, 1, 1440, (candidate, value) => candidate.IdleMinutes = value)));
         _menu.Items.Add(menu);
     }
 
@@ -156,7 +153,7 @@ internal sealed class AutomationMenuBuilder
                 settings.IdleMinutes,
                 1,
                 1440,
-                value => settings.IdleMinutes = value)));
+                (candidate, value) => candidate.IdleMinutes = value)));
         _menu.Items.Add(idleMenu);
     }
 
@@ -222,7 +219,7 @@ internal sealed class AutomationMenuBuilder
         return menu;
     }
 
-    private void AddProcessItems(IReadOnlyList<PowerPlan> plans, AutomationSettings settings)
+    private void AddProcessItems(IReadOnlyList<PowerPlan> plans, AutomationSettings settings, IReadOnlyList<string> openProcesses)
     {
         var processSettingsMenu = _createMenuItem("Process CPU settings");
         processSettingsMenu.DropDownItems.Add(_createCheckedMenuItem(
@@ -234,7 +231,7 @@ internal sealed class AutomationMenuBuilder
         var processMenu = _createMenuItem($"Processes: {settings.ProcessNames.Count} selected");
 
         var processNames = settings.ProcessNames
-            .Concat(_processNameProvider.GetOpenProcessNames())
+            .Concat(openProcesses)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
             .ToArray();
@@ -280,7 +277,7 @@ internal sealed class AutomationMenuBuilder
                 settings.ProcessCpuThresholdPercent,
                 0,
                 100,
-                value => settings.ProcessCpuThresholdPercent = value)));
+                (candidate, value) => candidate.ProcessCpuThresholdPercent = value)));
 
         processSettingsMenu.DropDownItems.Add(_createMenuItem(
             $"Low-usage duration: {settings.ProcessLowUsageMinutes} minutes",
@@ -290,7 +287,7 @@ internal sealed class AutomationMenuBuilder
                 settings.ProcessLowUsageMinutes,
                 1,
                 1440,
-                value => settings.ProcessLowUsageMinutes = value)));
+                (candidate, value) => candidate.ProcessLowUsageMinutes = value)));
 
         processSettingsMenu.DropDownItems.Add(new ToolStripSeparator());
         processSettingsMenu.DropDownItems.Add(CreatePlanMenu(
@@ -307,7 +304,7 @@ internal sealed class AutomationMenuBuilder
                 settings.ProcessHighCpuThresholdPercent,
                 0,
                 100,
-                value => settings.ProcessHighCpuThresholdPercent = value)));
+                (candidate, value) => candidate.ProcessHighCpuThresholdPercent = value)));
 
         processSettingsMenu.DropDownItems.Add(_createMenuItem(
             $"High-usage duration: {settings.ProcessHighUsageMinutes} minutes",
@@ -317,7 +314,7 @@ internal sealed class AutomationMenuBuilder
                 settings.ProcessHighUsageMinutes,
                 1,
                 1440,
-                value => settings.ProcessHighUsageMinutes = value)));
+                (candidate, value) => candidate.ProcessHighUsageMinutes = value)));
 
         _menu.Items.Add(processSettingsMenu);
     }

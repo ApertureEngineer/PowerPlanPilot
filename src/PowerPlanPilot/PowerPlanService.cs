@@ -5,6 +5,7 @@ namespace PowerPlanPilot;
 
 internal sealed partial class PowerPlanService
 {
+    private readonly SemaphoreSlim _commandLock = new(1, 1);
     private readonly IPowerCfgRunner _powerCfgRunner;
 
     public PowerPlanService(IPowerCfgRunner? powerCfgRunner = null)
@@ -12,15 +13,45 @@ internal sealed partial class PowerPlanService
         _powerCfgRunner = powerCfgRunner ?? new PowerCfgRunner();
     }
 
-    public IReadOnlyList<PowerPlan> GetPowerPlans()
+    public async Task<IReadOnlyList<PowerPlan>> GetPowerPlansAsync(CancellationToken token)
+    {
+        await _commandLock.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(GetPowerPlans, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _commandLock.Release();
+        }
+    }
+
+    private IReadOnlyList<PowerPlan> GetPowerPlans()
     {
         var result = RunPowerCfg("/L");
         return ParsePowerPlans(result.Output);
     }
 
-    public void ActivatePowerPlan(Guid id)
+    public async Task<(bool Switched, string PlanName)> ActivateIfNeededAsync(Guid id, CancellationToken token)
     {
-        RunPowerCfg($"/S {id:D}");
+        await _commandLock.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                var plan = GetPowerPlans().FirstOrDefault(plan => plan.Id == id);
+                token.ThrowIfCancellationRequested();
+                if (plan?.IsActive == true)
+                    return (false, plan.Name);
+
+                RunPowerCfg($"/S {id:D}");
+                return (true, plan?.Name ?? "target power plan");
+            }, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _commandLock.Release();
+        }
     }
 
     internal static IReadOnlyList<PowerPlan> ParsePowerPlans(string output)

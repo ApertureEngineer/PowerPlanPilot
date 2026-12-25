@@ -3,10 +3,12 @@ namespace PowerPlanPilot;
 internal sealed class ProcessCpuSampler
 {
     private readonly IProcessCpuSampleSource _sampleSource;
+    private readonly Func<DateTimeOffset> _getUtcNow;
     private readonly Dictionary<int, TimestampedProcessSample> _previousSamples = [];
 
-    public ProcessCpuSampler(IProcessCpuSampleSource? sampleSource = null)
+    public ProcessCpuSampler(IProcessCpuSampleSource? sampleSource = null, Func<DateTimeOffset>? getUtcNow = null)
     {
+        _getUtcNow = getUtcNow ?? (() => DateTimeOffset.UtcNow);
         _sampleSource = sampleSource ?? new SystemProcessService();
     }
 
@@ -16,7 +18,7 @@ internal sealed class ProcessCpuSampler
             .SelectMany(_sampleSource.GetCurrentSamples)
             .DistinctBy(sample => sample.ProcessId)
             .ToArray();
-        var now = DateTimeOffset.UtcNow;
+        var now = _getUtcNow();
         double cpuPercent = 0;
         var hasBaseline = currentSamples.Length > 0;
 

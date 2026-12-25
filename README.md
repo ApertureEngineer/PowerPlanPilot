@@ -62,8 +62,11 @@ create a fresh settings file on the next saved change.
 
 ## Build
 
+Use the .NET 10 SDK on Windows. The switching-rule tests use simulated workloads and power plans.
+
 ```powershell
 dotnet build
+dotnet test
 ```
 
 ## Publish locally
